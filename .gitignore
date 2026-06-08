@@ -1,0 +1,9 @@
+node_modules/
+.env
+.env.*
+*.log
+
+# Generated/runtime files — never commit
+screenshots/
+exports/
+.vercel

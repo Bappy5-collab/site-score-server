@@ -1,7 +1,5 @@
 const PDFDocument = require('pdfkit');
-const Scan = require('../models/Scan');
-const path = require('path');
-const fs = require('fs-extra');
+const supabase = require('../config/supabase');
 
 // @desc    Generate PDF report for a scan
 // @route   GET /api/scan/:id/report
@@ -10,8 +8,14 @@ const generateReport = async (req, res) => {
   try {
     const { id } = req.params;
 
-    // Find the scan
-    const scan = await Scan.findOne({ _id: id, userId: req.user._id });
+    // Find the scan (Supabase — migrated off Mongoose). The PDF is streamed
+    // straight to the response, so no filesystem is touched (serverless-safe).
+    const { data: scan } = await supabase
+      .from('scans')
+      .select('*')
+      .eq('_id', id)
+      .eq('userId', req.user._id)
+      .maybeSingle();
 
     if (!scan) {
       return res.status(404).json({ message: 'Scan not found' });

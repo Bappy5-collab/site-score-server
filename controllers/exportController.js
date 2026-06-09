@@ -1,6 +1,7 @@
 const PDFDocument = require('pdfkit');
 const supabase = require('../config/supabase');
 const path = require('path');
+const os = require('os');
 const fs = require('fs-extra');
 const { createNotification } = require('./notificationController');
 const { logActivity } = require('../utils/activityLogger');
@@ -67,7 +68,9 @@ const exportPDF = async (req, res) => {
 
     const doc = new PDFDocument({ margin: 0, size: 'A4' });
     const filename = `scan-report-${scan._id}.pdf`;
-    const filePath = path.join(__dirname, '../exports', filename);
+    // Vercel's only writable directory is the OS temp dir; the project tree is
+    // read-only at runtime. Write the PDF there, then stream it via res.download.
+    const filePath = path.join(os.tmpdir(), filename);
 
     await fs.ensureDir(path.dirname(filePath));
 

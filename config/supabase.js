@@ -7,10 +7,13 @@ const supabaseUrl = process.env.SUPABASE_URL;
 const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
 if (!supabaseUrl || !supabaseKey) {
-  console.error(
-    'Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY environment variables.'
+  // On Vercel a serverless function has no long-lived process — process.exit()
+  // hard-crashes the invocation (FUNCTION_INVOCATION_FAILED) with no useful log.
+  // Throw a descriptive error instead so the cause is visible in Vercel logs.
+  throw new Error(
+    'Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY. Add them in your Vercel ' +
+    'project → Settings → Environment Variables, then redeploy.'
   );
-  process.exit(1);
 }
 
 const supabase = createClient(supabaseUrl, supabaseKey, {

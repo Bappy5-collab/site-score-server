@@ -2,12 +2,17 @@
 
 /**
  * lighthouseService.js
- * Runs Google Lighthouse audits using Puppeteer's bundled Chromium.
- * Lighthouse v10+ is ESM-only; we use dynamic import() inside async functions
- * to remain compatible with this CommonJS Express server.
+ * Runs Google Lighthouse audits via the Google PageSpeed Insights (PSI) API.
+ *
+ * PSI runs Lighthouse on Google's own infrastructure and returns the standard
+ * Lighthouse Result (lhr) JSON. This keeps the backend fully serverless — no
+ * Puppeteer/Chromium binary, no 250MB function-size or cold-start problems on
+ * Vercel. Set PAGESPEED_API_KEY for higher rate limits (works without one too).
  */
 
-const puppeteer = require('puppeteer');
+const axios = require('axios');
+
+const PSI_ENDPOINT = 'https://www.googleapis.com/pagespeedonline/v5/runPagespeed';
 
 // ─── In-memory result cache ───────────────────────────────────────────────────
 // Avoids re-running a 20-30s audit for the same URL+device within 10 minutes.
@@ -35,57 +40,6 @@ setInterval(() => {
     if (now - entry.timestamp > CACHE_TTL_MS) auditCache.delete(key);
   }
 }, 15 * 60 * 1000).unref(); // .unref() so it doesn't keep the process alive
-
-// ─── Device Configs ───────────────────────────────────────────────────────────
-const DESKTOP_CONFIG = {
-  extends: 'lighthouse:default',
-  settings: {
-    formFactor: 'desktop',
-    throttling: {
-      rttMs: 40,
-      throughputKbps: 10240,
-      cpuSlowdownMultiplier: 1,
-      requestLatencyMs: 0,
-      downloadThroughputKbps: 0,
-      uploadThroughputKbps: 0,
-    },
-    screenEmulation: {
-      mobile: false,
-      width: 1350,
-      height: 940,
-      deviceScaleFactor: 1,
-      disabled: false,
-    },
-    emulatedUserAgent:
-      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 ' +
-      '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-  },
-};
-
-const MOBILE_CONFIG = {
-  extends: 'lighthouse:default',
-  settings: {
-    formFactor: 'mobile',
-    throttling: {
-      rttMs: 150,
-      throughputKbps: 1638.4,
-      cpuSlowdownMultiplier: 4,
-      requestLatencyMs: 562.5,
-      downloadThroughputKbps: 1474.56,
-      uploadThroughputKbps: 675,
-    },
-    screenEmulation: {
-      mobile: true,
-      width: 360,
-      height: 640,
-      deviceScaleFactor: 2.625,
-      disabled: false,
-    },
-    emulatedUserAgent:
-      'Mozilla/5.0 (Linux; Android 11; moto g power (2022)) AppleWebKit/537.36 ' +
-      '(KHTML, like Gecko) Chrome/112.0.0.0 Mobile Safari/537.36',
-  },
-};
 
 // ─── Metric Parser ────────────────────────────────────────────────────────────
 /**
@@ -154,52 +108,27 @@ async function runLighthouseAudit(url, deviceType = 'desktop') {
     return cached;
   }
 
-  let browser = null;
-
   try {
-    // Dynamic import — lighthouse is ESM-only from v10+
-    const { default: lighthouse } = await import('lighthouse');
-
-    // Launch Puppeteer's bundled Chromium (no system Chrome required)
-    browser = await puppeteer.launch({
-      headless: true,
-      args: [
-        '--no-sandbox',
-        '--disable-setuid-sandbox',
-        '--disable-dev-shm-usage',
-        '--disable-gpu',
-        '--no-first-run',
-        '--disable-extensions',
-        '--disable-background-timer-throttling',
-        '--disable-backgrounding-occluded-windows',
-        '--disable-renderer-backgrounding',
-      ],
-      timeout: 30000,
-    });
-
-    // Get the remote-debugging port Puppeteer opened
-    const wsEndpoint = browser.wsEndpoint(); // e.g. ws://127.0.0.1:9222/devtools/...
-    const port = parseInt(new URL(wsEndpoint).port, 10);
-
-    const config = deviceType === 'mobile' ? MOBILE_CONFIG : DESKTOP_CONFIG;
-
-    const runnerResult = await lighthouse(
+    // PSI 'strategy' accepts 'desktop' | 'mobile' and applies Google's standard
+    // throttling/emulation for that form factor server-side.
+    const params = {
       url,
-      {
-        logLevel: 'error',
-        output: 'json',
-        port,
-        onlyCategories: ['performance'],
-      },
-      config
-    );
+      strategy: deviceType,
+      category: 'performance',
+    };
+    if (process.env.PAGESPEED_API_KEY) {
+      params.key = process.env.PAGESPEED_API_KEY;
+    }
 
-    if (!runnerResult?.lhr) {
-      throw new Error('Lighthouse returned an empty result');
+    const { data } = await axios.get(PSI_ENDPOINT, { params, timeout: 60000 });
+
+    const lhr = data?.lighthouseResult;
+    if (!lhr) {
+      throw new Error('PageSpeed Insights returned no lighthouseResult');
     }
 
     const result = {
-      ...parseMetrics(runnerResult.lhr),
+      ...parseMetrics(lhr),
       deviceType,
       auditedAt: new Date().toISOString(),
     };
@@ -209,12 +138,9 @@ async function runLighthouseAudit(url, deviceType = 'desktop') {
     return result;
 
   } catch (err) {
-    console.error('[Lighthouse] Audit error:', err.message);
+    const apiMsg = err.response?.data?.error?.message;
+    console.error('[Lighthouse/PSI] Audit error:', apiMsg || err.message);
     return null;
-  } finally {
-    if (browser) {
-      try { await browser.close(); } catch (_) { /* ignore */ }
-    }
   }
 }
 
